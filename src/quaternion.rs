@@ -1,7 +1,5 @@
 use std::ops::Mul;
 
-use crate::vector::Vec3;
-
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Quaternion {
     pub x: f64, // i-component
@@ -30,16 +28,6 @@ impl Mul<f64> for Quaternion {
             x: self.x * rhs,
             y: self.y * rhs,
             z: self.z * rhs,
-        }
-    }
-}
-
-impl Into<Vec3> for Quaternion {
-    fn into(self) -> Vec3 {
-        Vec3 {
-            x: self.x,
-            y: self.y,
-            z: self.z,
         }
     }
 }

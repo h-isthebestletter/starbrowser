@@ -4,7 +4,6 @@ use sdl2::keyboard::Keycode;
 use sdl2::pixels::Color;
 use sdl2::render::WindowCanvas;
 
-use std::f64::consts::PI;
 use std::time::Duration;
 
 use rusqlite::Error;
@@ -19,11 +18,6 @@ mod star;
 use star::Star;
 
 mod tests;
-
-// these 2 modules are not needed.
-// thinking of deleting them.
-mod cohensutherland;
-mod vector;
 
 fn transform_quat(quat: Quaternion, state: &State) -> Quaternion {
     quat.rotate_no_angle(state.rot_quat)
@@ -95,6 +89,11 @@ impl ViewingPyramid {
     }
 }
 
+struct CursorPos {
+    x: i32,
+    y: i32,
+}
+
 struct State {
     window_width: u32,
     window_height: u32,
@@ -103,8 +102,8 @@ struct State {
     rot_quat: Quaternion,
     perspective: f64,
     viewing_pyramid: ViewingPyramid,
-    zoom: f64,
     current_keys: Vec<Keycode>,
+    cursor_pos: CursorPos,
 }
 
 impl Default for State {
@@ -115,7 +114,6 @@ impl Default for State {
             stars: query_stars().unwrap(),
             lines: query_lines().unwrap(),
             rot_quat: Quaternion::new(0., 0., 0., 1.),
-            zoom: 1.,
             viewing_pyramid: ViewingPyramid {
                 left: Quaternion::new(0., 0., 0., 1.),
                 right: Quaternion::new(0., 0., 0., 1.),
@@ -124,6 +122,7 @@ impl Default for State {
             },
             perspective: 500.0,
             current_keys: vec![],
+            cursor_pos: CursorPos { x: 0, y: 0 },
         };
         recalculate_viewing_pyramid(&mut before_pyramid);
         before_pyramid // after recalculate_viewing_pyramid the view pyramid is set
@@ -138,8 +137,8 @@ fn render(canvas: &mut WindowCanvas, state: &State) -> Result<(), String> {
 
     'outer: for line in state.lines.chunks(2) {
         let (p0, p1) = (
-            line[0].as_ref().clone().unwrap().clone(),
-            line[1].as_ref().clone().unwrap().clone(),
+            line[0].as_ref().clone().unwrap(),
+            line[1].as_ref().clone().unwrap(),
         );
 
         let (mut trimmed_p0, mut trimmed_p1) = (p0.clone(), p1.clone());
@@ -174,6 +173,8 @@ fn render(canvas: &mut WindowCanvas, state: &State) -> Result<(), String> {
         )?;
     }
 
+    let mut selected_stars: Vec<&str> = vec![];
+
     for star in state.stars.iter() {
         let star = star.as_ref().clone().unwrap();
 
@@ -183,14 +184,27 @@ fn render(canvas: &mut WindowCanvas, state: &State) -> Result<(), String> {
             .quat_in_pyramid(star.quat)
         {
             let transformed = transform_quat(star.quat, state);
-            canvas.filled_circle(
-                transformed.x as i16 + half_ww as i16,
-                -transformed.y as i16 + half_wh as i16,
-                star.radius_from_mag() as i16,
-                star.bv_to_rgb(),
-            )?;
+            let star_2d_x = transformed.x as i16 + half_ww as i16;
+            let star_2d_y = -transformed.y as i16 + half_wh as i16;
+            let star_2d_radius = star.radius_from_mag() as i16;
+            canvas.filled_circle(star_2d_x, star_2d_y, star_2d_radius, star.color)?;
+
+            if (state.cursor_pos.x as i16 - star_2d_x).abs() < star_2d_radius
+                && (state.cursor_pos.y as i16 - star_2d_y).abs() < star_2d_radius
+            {
+                if let Some(name) = star.name.as_ref() {
+                    selected_stars.push(name);
+                }
+            }
         }
     }
+    canvas.string(
+        10,
+        10,
+        &format!("{:?}", selected_stars),
+        Color::RGB(255, 255, 255),
+    )?;
+
     canvas.present();
     Ok(())
 }
@@ -226,6 +240,10 @@ fn main() -> Result<(), String> {
             match event {
                 Event::Quit { .. } => {
                     break 'running;
+                }
+                Event::MouseMotion { x, y, .. } => {
+                    state.cursor_pos.x = x;
+                    state.cursor_pos.y = y;
                 }
                 Event::KeyDown {
                     keycode: Some(key),
@@ -289,11 +307,11 @@ fn main() -> Result<(), String> {
                         state.rot_quat * current_z.encode_rotation(-25. / state.perspective);
                 }
                 &Keycode::Comma => {
-                    state.perspective = (state.perspective - 10.).max(10.);
+                    state.perspective = (state.perspective * 0.9765625).max(10.);
                     recalculate_viewing_pyramid(&mut state);
                 }
                 &Keycode::Period => {
-                    state.perspective += 10.;
+                    state.perspective *= 1.024;
                     recalculate_viewing_pyramid(&mut state);
                 }
                 _ => {}
