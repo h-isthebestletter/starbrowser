@@ -2,8 +2,13 @@ use sdl2::event::Event;
 use sdl2::gfx::primitives::DrawRenderer;
 use sdl2::keyboard::Keycode;
 use sdl2::pixels::Color;
-use sdl2::render::WindowCanvas;
+use sdl2::rect::Rect;
+use sdl2::render::{Canvas, TextureCreator, TextureQuery};
+use sdl2::video::{Window, WindowContext};
+// use sdl2::render::WindowCanvas;
+use sdl2::ttf::Font;
 
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::Error;
@@ -129,7 +134,12 @@ impl Default for State {
     }
 }
 
-fn render(canvas: &mut WindowCanvas, state: &State) -> Result<(), String> {
+fn render(
+    canvas: &mut Canvas<Window>,
+    state: &State,
+    font: &Font,
+    texture_creator: &TextureCreator<WindowContext>,
+) -> Result<(), String> {
     canvas.set_draw_color(Color::RGB(0, 0, 0));
     canvas.clear();
     let half_ww = state.window_width / 2;
@@ -198,22 +208,29 @@ fn render(canvas: &mut WindowCanvas, state: &State) -> Result<(), String> {
             }
         }
     }
-    canvas.string(
-        10,
-        10,
-        &format!("{:?}", selected_stars),
-        Color::RGB(255, 255, 255),
-    )?;
+
+    // what the hell do i do with this???
+    let text_surface = font
+        .render(&format!("{:?}", selected_stars))
+        .solid(Color::RGB(255, 255, 255))
+        .map_err(|_| String::from("Failed to draw font"))?
+        .as_texture(texture_creator)
+        .map_err(|_| String::from("Error convering to texture"))?;
+
+    let TextureQuery {
+        width: x,
+        height: y,
+        ..
+    } = text_surface.query();
+    canvas.copy(&text_surface, None, Rect::new(10, 10, x, y))?;
+
+    // canvas.string(10, 10, Color::RGB(255, 255, 255))?;
 
     canvas.present();
     Ok(())
 }
 
 fn main() -> Result<(), String> {
-    for i in vec![1, 2, 3, 4, 5, 6].chunks(2) {
-        println!("{} {}", i[0], i[1]);
-    }
-
     let mut state = State::default();
     recalculate_viewing_pyramid(&mut state);
     println!("{:?}", state.viewing_pyramid);
@@ -230,6 +247,11 @@ fn main() -> Result<(), String> {
         .into_canvas()
         .build()
         .expect("could not make a canvas");
+
+    let texture_creator = canvas.texture_creator();
+
+    let font_context = sdl2::ttf::init().map_err(|_| String::from("Font library init error"))?;
+    let font = font_context.load_font(Path::new("font/juliamono/JuliaMono-Regular.ttf"), 24)?;
 
     let mut event_pump = sdl_context.event_pump()?;
 
@@ -284,19 +306,19 @@ fn main() -> Result<(), String> {
             match key {
                 &Keycode::Up => {
                     state.rot_quat =
-                        state.rot_quat * current_x.encode_rotation(10. / state.perspective);
+                        state.rot_quat * current_x.encode_rotation(20. / state.perspective);
                 }
                 &Keycode::Down => {
                     state.rot_quat =
-                        state.rot_quat * current_x.encode_rotation(-10. / state.perspective);
+                        state.rot_quat * current_x.encode_rotation(-20. / state.perspective);
                 }
                 &Keycode::Left => {
                     state.rot_quat =
-                        state.rot_quat * current_y.encode_rotation(10. / state.perspective);
+                        state.rot_quat * current_y.encode_rotation(20. / state.perspective);
                 }
                 &Keycode::Right => {
                     state.rot_quat =
-                        state.rot_quat * current_y.encode_rotation(-10. / state.perspective);
+                        state.rot_quat * current_y.encode_rotation(-20. / state.perspective);
                 }
                 &Keycode::PageUp => {
                     state.rot_quat =
@@ -319,7 +341,7 @@ fn main() -> Result<(), String> {
         }
 
         // draw
-        render(&mut canvas, &state)?;
+        render(&mut canvas, &state, &font, &texture_creator)?;
 
         // state.current_keys.clear();
         ::std::thread::sleep(Duration::new(0, 1_000_000_000u32 / 60));

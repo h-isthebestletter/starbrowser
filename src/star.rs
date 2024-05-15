@@ -4,14 +4,15 @@ use sdl2::pixels::Color;
 #[derive(Debug, Clone)]
 pub struct Star {
     pub quat: Quaternion,
-    pub mag: f64,
+    pub mag: f32,
+    pub absmag: f32,
     pub color: Color,
     pub name: Option<String>,
 }
 
 impl Star {
-    pub fn radius_from_mag(&self) -> f64 {
-        (50.0 * 2.512f64.powf(-0.3 * self.mag - 1.5)).max(1.0f64)
+    pub fn radius_from_mag(&self) -> f32 {
+        (50.0 * 2.512f32.powf(-0.3 * self.mag - 1.5)).max(1.0f32)
     }
 }
 pub fn bv_to_rgb(ci: f64) -> Color {

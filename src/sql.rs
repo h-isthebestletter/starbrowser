@@ -11,7 +11,7 @@ pub fn query_stars() -> Result<Vec<Result<Star, Error>>, Error> {
 
     let mut stmt = conn.prepare(
         r#"
-            SELECT x, y, z, mag, ci, proper FROM stars
+            SELECT x, y, z, mag, absmag, ci, proper FROM stars
             WHERE (
                 proper <> 'Sol'
                 OR proper IS NULL
@@ -37,6 +37,7 @@ pub fn query_stars() -> Result<Vec<Result<Star, Error>>, Error> {
                     w: 0.,
                 },
                 mag: star.get("mag")?,
+                absmag: star.get("absmag")?,
                 color: bv_to_rgb(star.get("ci")?),
                 name: star.get("proper")?,
             })
