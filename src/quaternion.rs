@@ -1,4 +1,4 @@
-use std::ops::Mul;
+use std::ops::{Add, Mul, Sub};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Quaternion {
@@ -28,6 +28,30 @@ impl Mul<f64> for Quaternion {
             x: self.x * rhs,
             y: self.y * rhs,
             z: self.z * rhs,
+        }
+    }
+}
+
+impl Add<Quaternion> for Quaternion {
+    type Output = Quaternion;
+    fn add(self, rhs: Quaternion) -> Quaternion {
+        Self {
+            w: self.w + rhs.w,
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+            z: self.z + rhs.z,
+        }
+    }
+}
+
+impl Sub<Quaternion> for Quaternion {
+    type Output = Quaternion;
+    fn sub(self, rhs: Quaternion) -> Quaternion {
+        Self {
+            w: self.w - rhs.w,
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+            z: self.z - rhs.z,
         }
     }
 }
@@ -136,61 +160,8 @@ impl Quaternion {
     pub fn xyz_dot(&self, other: &Quaternion) -> f64 {
         self.x * other.x + self.y * other.y + self.z * other.z
     }
-}
-pub fn line_intersect_plane(
-    l1: Quaternion,
-    l2: Quaternion,
-    plane_normal: Quaternion,
-) -> Option<Quaternion> {
-    let (dx, dy, dz) = (l2.x - l1.x, l2.y - l1.y, l2.z - l1.z);
-    let denominator = plane_normal.x * dx + plane_normal.y * dy + plane_normal.z * dz;
-    if denominator == 0.0 {
-        return None;
+
+    pub fn is_close_to_zero(&self) -> bool {
+        self.x.abs() < f64::EPSILON && self.y.abs() < f64::EPSILON && self.z.abs() < f64::EPSILON
     }
-    let numerator = plane_normal.x * l1.x + plane_normal.y * l1.y + plane_normal.z * l1.z;
-    let t = -(numerator / denominator);
-
-    if 0.0 <= t && t <= 1.0 {
-        return Some(Quaternion::new(
-            l1.x + t * dx,
-            l1.y + t * dy,
-            l1.z + t * dz,
-            1.0,
-        ));
-    }
-    None
-}
-
-/// true = in front/on, false = behind
-pub fn which_side_of_plane(p: &Quaternion, plane_normal: &Quaternion) -> bool {
-    plane_normal.xyz_dot(p) >= 0.
-}
-
-pub fn line_trim(
-    l1: Quaternion,
-    l2: Quaternion,
-    plane_normal: Quaternion,
-) -> Option<(Quaternion, Quaternion)> {
-    let l1_test = which_side_of_plane(&l1, &plane_normal);
-    let l2_test = which_side_of_plane(&l2, &plane_normal);
-
-    if !l1_test && !l2_test {
-        // both points lie behind plane
-        return None;
-    }
-
-    if !l1_test && l2_test {
-        // l1 lies behind plane
-        return Some((line_intersect_plane(l1, l2, plane_normal).unwrap(), l2));
-        // return None;
-    }
-
-    if l1_test && !l2_test {
-        // l2 lies behind plane
-        return Some((l1, line_intersect_plane(l1, l2, plane_normal).unwrap()));
-        // return None;
-    }
-
-    // both points are in front of the plane
-    return Some((l1, l2));
 }

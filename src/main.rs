@@ -1,12 +1,13 @@
 use sdl2::event::Event;
 use sdl2::gfx::primitives::DrawRenderer;
 use sdl2::keyboard::Keycode;
+use sdl2::mouse::MouseButton;
 use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::render::{Canvas, TextureCreator, TextureQuery};
-use sdl2::video::{Window, WindowContext};
-// use sdl2::render::WindowCanvas;
 use sdl2::ttf::Font;
+use sdl2::video::{Window, WindowContext};
+use sdl2::EventPump;
 
 use std::path::Path;
 use std::time::Duration;
@@ -22,12 +23,36 @@ use sql::*;
 mod star;
 use star::Star;
 
+mod line;
+use line::*;
+
 mod tests;
 
-fn transform_quat(quat: Quaternion, state: &State) -> Quaternion {
-    quat.rotate_no_angle(state.rot_quat)
-        .perspective(state.perspective)
+const WHITE: Color = Color::RGB(255, 255, 255);
+
+fn transform_quat(
+    quat: Quaternion,
+    rot_quat: Quaternion,
+    perspective: f64,
+    shift: Quaternion,
+) -> Quaternion {
+    // println!("{:?}", shift);
+    ((quat - shift) * 10000.0)
+        .rotate_no_angle(rot_quat)
+        .perspective(perspective)
     // .zoom(state.zoom)
+}
+
+fn transform_line(
+    line: Line,
+    rot_quat: Quaternion,
+    perspective: f64,
+    shift: Quaternion,
+) -> (Quaternion, Quaternion) {
+    (
+        transform_quat(line.quat1, rot_quat, perspective, shift),
+        transform_quat(line.quat2, rot_quat, perspective, shift),
+    )
 }
 
 fn recalculate_viewing_pyramid(state: &mut State) {
@@ -67,6 +92,40 @@ fn recalculate_viewing_pyramid(state: &mut State) {
     };
 }
 
+fn travel(state: &mut State, index: Option<usize>, pos: Option<Quaternion>) {
+    // println!("{:?}", state.selected_stars); // debug
+
+    // no index, provided pos => travels to pos
+    // provided index, no pos => travels to star at index
+    // no index, no pos => travels to first star in state.stars (the sun)
+
+    // update star location
+    if let Some(x) = pos {
+        state.location = Location::Quaternion(x);
+    } else {
+        let selected;
+        if let Some(x) = index {
+            selected = state.stars[x].clone();
+        } else if state.selected_stars.len() > 0 {
+            selected = state.selected_stars[0].clone();
+        } else {
+            return;
+        }
+        // println!("{} {:?}", selected.id, selected.name); // debug
+        state.location = Location::Star(selected);
+    }
+
+    // update star magnitude
+    for star in state.stars.iter_mut() {
+        let transformed_quat = star.quat - state.location.get_location();
+        let distance = (transformed_quat.x * transformed_quat.x
+            + transformed_quat.y * transformed_quat.y
+            + transformed_quat.z * transformed_quat.z)
+            .sqrt();
+        star.mag = -5. + 5. * (distance.log10() as f32) + star.absmag;
+    }
+}
+
 #[derive(Debug, Copy, Clone)]
 struct ViewingPyramid {
     left: Quaternion,
@@ -99,25 +158,49 @@ struct CursorPos {
     y: i32,
 }
 
+#[derive(Debug, Clone)]
+enum Location {
+    Star(Star),
+    Quaternion(Quaternion),
+}
+
+impl Location {
+    fn get_location(&self) -> Quaternion {
+        match self {
+            Location::Star(x) => x.quat.clone(),
+            Location::Quaternion(y) => y.clone(),
+        }
+    }
+}
+
 struct State {
     window_width: u32,
     window_height: u32,
-    stars: Vec<Result<Star, Error>>,
-    lines: Vec<Result<Quaternion, Error>>,
+    stars: Vec<Star>,
+    lines: Vec<Line>,
+    location: Location,
+    selected_stars: Vec<Star>,
+    selected_stars_names: Vec<String>,
     rot_quat: Quaternion,
     perspective: f64,
     viewing_pyramid: ViewingPyramid,
     current_keys: Vec<Keycode>,
     cursor_pos: CursorPos,
+    show_lines: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
+        let queried_stars = query_stars().unwrap();
+        let sun = queried_stars[0].clone();
         let mut before_pyramid = Self {
             window_width: 800,
             window_height: 600,
-            stars: query_stars().unwrap(),
+            stars: queried_stars,
+            selected_stars: vec![],
+            selected_stars_names: vec![],
             lines: query_lines().unwrap(),
+            location: Location::Star(sun),
             rot_quat: Quaternion::new(0., 0., 0., 1.),
             viewing_pyramid: ViewingPyramid {
                 left: Quaternion::new(0., 0., 0., 1.),
@@ -128,10 +211,225 @@ impl Default for State {
             perspective: 500.0,
             current_keys: vec![],
             cursor_pos: CursorPos { x: 0, y: 0 },
+            show_lines: true,
         };
         recalculate_viewing_pyramid(&mut before_pyramid);
         before_pyramid // after recalculate_viewing_pyramid the view pyramid is set
     }
+}
+
+fn update(
+    canvas: &mut Canvas<Window>,
+    state: &mut State,
+    event_pump: &mut EventPump,
+) -> Result<(), String> {
+    // Err(_) means the program should end, Ok(()) means it should continue
+    // handle event
+    // calculate drawing data
+    let half_ww = state.window_width / 2;
+    let half_wh = state.window_height / 2;
+    let location = state.location.get_location();
+
+    // calculate line drawing data
+    'outer: for line in state.lines.iter_mut() {
+        let mut trimmed_line = line.clone() - location;
+        if trimmed_line.quat1.is_close_to_zero() {
+            trimmed_line.quat1 =
+                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
+        }
+        if trimmed_line.quat2.is_close_to_zero() {
+            trimmed_line.quat2 =
+                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
+        }
+
+        for normal in [
+            state.viewing_pyramid.left,
+            state.viewing_pyramid.right,
+            state.viewing_pyramid.top,
+            state.viewing_pyramid.bottom,
+        ] {
+            if let Some(x) = trimmed_line.line_trim(normal.rotate_no_angle(state.rot_quat.conj())) {
+                trimmed_line = x;
+            } else {
+                (line.x1, line.y1, line.x2, line.y2) = (None, None, None, None);
+                continue 'outer; // trimming returned None, the line is invisible so it is not drawn
+            }
+        }
+
+        let transformed_line = transform_line(
+            trimmed_line,
+            state.rot_quat,
+            state.perspective,
+            Quaternion::new(0., 0., 0., 0.),
+        );
+
+        line.transformed_quat1 = transformed_line.0;
+        line.transformed_quat2 = transformed_line.1;
+        line.x1 = Some(transformed_line.0.x as i16 + half_ww as i16);
+        line.y1 = Some(-transformed_line.0.y as i16 + half_wh as i16);
+        line.x2 = Some(transformed_line.1.x as i16 + half_ww as i16);
+        line.y2 = Some(-transformed_line.1.y as i16 + half_wh as i16);
+    }
+
+    // calculate star drawing data
+    for star in state.stars.iter_mut() {
+        star.x = None;
+        star.y = None;
+        star.radius = None;
+        if state
+            .viewing_pyramid
+            .rotate(state.rot_quat.conj())
+            .quat_in_pyramid(star.quat - location)
+        {
+            let transformed =
+                transform_quat(star.quat, state.rot_quat, state.perspective, location);
+
+            star.transformed_quat = transformed;
+            if let Location::Star(x) = state.location.clone() {
+                if star.id == x.id as u32 {
+                    continue;
+                }
+            }
+
+            let star_2d_x = transformed.x as i16 + half_ww as i16;
+            let star_2d_y = -transformed.y as i16 + half_wh as i16;
+            let star_2d_radius = star.radius_from_mag() as i16;
+            star.x = Some(star_2d_x);
+            star.y = Some(star_2d_y);
+            star.radius = Some(star_2d_radius);
+
+            if (state.cursor_pos.x as i16 - star_2d_x).abs() < star_2d_radius
+                && (state.cursor_pos.y as i16 - star_2d_y).abs() < star_2d_radius
+            {
+                state.selected_stars.push(star.clone());
+                state.selected_stars_names.push(star.name.clone());
+            }
+        }
+    }
+
+    // handle events
+    for event in event_pump.poll_iter() {
+        match event {
+            Event::Quit { .. } => {
+                return Err(String::from("User exit program"));
+            }
+            Event::MouseMotion { x, y, .. } => {
+                state.cursor_pos.x = x;
+                state.cursor_pos.y = y;
+            }
+            Event::KeyDown {
+                keycode: Some(key),
+                repeat: false,
+                ..
+            } => {
+                match key {
+                    Keycode::F11 => {
+                        canvas
+                            .window_mut()
+                            .set_fullscreen(sdl2::video::FullscreenType::Desktop)?;
+                        state.window_width = canvas.window().display_mode()?.w as u32;
+                        state.window_height = canvas.window().display_mode()?.h as u32;
+                        recalculate_viewing_pyramid(state);
+                    }
+                    Keycode::Home => {
+                        travel(state, Some(0), None);
+                    }
+                    Keycode::Slash => {
+                        state.show_lines = !state.show_lines;
+                    }
+                    _ => {
+                        state.current_keys.push(key);
+                    }
+                };
+            }
+            Event::KeyUp {
+                keycode: Some(key), ..
+            } => {
+                state.current_keys.retain(|x| x != &key);
+            }
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Left,
+                ..
+            } => {
+                travel(state, None, None);
+            }
+            _ => {}
+        }
+    }
+
+    let inverse_rot_quat = state.rot_quat.inv();
+    let current_x = inverse_rot_quat * Quaternion::new(1., 0., 0., 0.) * inverse_rot_quat.conj();
+    let current_y = inverse_rot_quat * Quaternion::new(0., 1., 0., 0.) * inverse_rot_quat.conj();
+    let current_z = inverse_rot_quat * Quaternion::new(0., 0., 1., 0.) * inverse_rot_quat.conj();
+    for key in state.current_keys.clone().iter() {
+        match key {
+            &Keycode::W => {
+                state.rot_quat =
+                    state.rot_quat * current_x.encode_rotation(20. / state.perspective);
+            }
+            &Keycode::S => {
+                state.rot_quat =
+                    state.rot_quat * current_x.encode_rotation(-20. / state.perspective);
+            }
+            &Keycode::A => {
+                state.rot_quat =
+                    state.rot_quat * current_y.encode_rotation(20. / state.perspective);
+            }
+            &Keycode::D => {
+                state.rot_quat =
+                    state.rot_quat * current_y.encode_rotation(-20. / state.perspective);
+            }
+            &Keycode::Q => {
+                state.rot_quat =
+                    state.rot_quat * current_z.encode_rotation(25. / state.perspective);
+            }
+            &Keycode::E => {
+                state.rot_quat =
+                    state.rot_quat * current_z.encode_rotation(-25. / state.perspective);
+            }
+            &Keycode::Comma => {
+                state.perspective = (state.perspective * 0.9765625).max(10.);
+                recalculate_viewing_pyramid(state);
+            }
+            &Keycode::Period => {
+                state.perspective *= 1.024;
+                recalculate_viewing_pyramid(state);
+            }
+            &Keycode::PageUp => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(0., -1., 0., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            &Keycode::PageDown => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(0., 1., 0., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            &Keycode::Left => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(1., 0., 0., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            &Keycode::Right => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(-1., 0., 0., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            &Keycode::Up => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(0., 0., -1., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            &Keycode::Down => {
+                let new_location = state.location.clone().get_location()
+                    + Quaternion::new(0., 0., 1., 1.).rotate_no_angle(state.rot_quat.conj());
+                travel(state, None, Some(new_location));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
 }
 
 fn render(
@@ -142,77 +440,41 @@ fn render(
 ) -> Result<(), String> {
     canvas.set_draw_color(Color::RGB(0, 0, 0));
     canvas.clear();
-    let half_ww = state.window_width / 2;
-    let half_wh = state.window_height / 2;
 
-    'outer: for line in state.lines.chunks(2) {
-        let (p0, p1) = (
-            line[0].as_ref().clone().unwrap(),
-            line[1].as_ref().clone().unwrap(),
-        );
+    // test: draw only 1000 stars
 
-        let (mut trimmed_p0, mut trimmed_p1) = (p0.clone(), p1.clone());
-
-        for normal in [
-            state.viewing_pyramid.left,
-            state.viewing_pyramid.right,
-            state.viewing_pyramid.top,
-            state.viewing_pyramid.bottom,
-        ] {
-            if let Some((a, b)) = line_trim(
-                trimmed_p0,
-                trimmed_p1,
-                normal.rotate_no_angle(state.rot_quat.conj()),
-            ) {
-                trimmed_p0 = a;
-                trimmed_p1 = b;
-            } else {
-                continue 'outer; // trimming returned None, the line is invisible so it is not drawn
-            }
-        }
-
-        let transformed_p0 = transform_quat(trimmed_p0, state);
-        let transformed_p1 = transform_quat(trimmed_p1, state);
-
-        canvas.line(
-            transformed_p0.x as i16 + half_ww as i16,
-            -transformed_p0.y as i16 + half_wh as i16,
-            transformed_p1.x as i16 + half_ww as i16,
-            -transformed_p1.y as i16 + half_wh as i16,
-            Color::RGB(255, 255, 255),
-        )?;
-    }
-
-    let mut selected_stars: Vec<&str> = vec![];
-
+    // let mut i = 0;
     for star in state.stars.iter() {
-        let star = star.as_ref().clone().unwrap();
+        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
+            canvas.filled_circle(x, y, r, star.color)?;
+            // i += 1;
+            // if i > 1000 {
+            //     break;
+            // }
+        }
+    }
 
-        if state
-            .viewing_pyramid
-            .rotate(state.rot_quat.conj())
-            .quat_in_pyramid(star.quat)
-        {
-            let transformed = transform_quat(star.quat, state);
-            let star_2d_x = transformed.x as i16 + half_ww as i16;
-            let star_2d_y = -transformed.y as i16 + half_wh as i16;
-            let star_2d_radius = star.radius_from_mag() as i16;
-            canvas.filled_circle(star_2d_x, star_2d_y, star_2d_radius, star.color)?;
-
-            if (state.cursor_pos.x as i16 - star_2d_x).abs() < star_2d_radius
-                && (state.cursor_pos.y as i16 - star_2d_y).abs() < star_2d_radius
-            {
-                if let Some(name) = star.name.as_ref() {
-                    selected_stars.push(name);
-                }
+    if state.show_lines {
+        for line in state.lines.iter() {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (line.x1, line.y1, line.x2, line.y2) {
+                canvas.line(x1, y1, x2, y2, WHITE)?;
             }
         }
     }
 
-    // what the hell do i do with this???
+    let location_name;
+    if let Location::Star(x) = state.location.clone() {
+        location_name = x.name;
+    } else {
+        location_name = String::from("somewhere in space");
+    }
+
     let text_surface = font
-        .render(&format!("{:?}", selected_stars))
-        .solid(Color::RGB(255, 255, 255))
+        .render(&format!(
+            "At: {}, hovering over {:?}",
+            location_name, state.selected_stars_names
+        ))
+        .blended(Color::RGB(255, 255, 255))
         .map_err(|_| String::from("Failed to draw font"))?
         .as_texture(texture_creator)
         .map_err(|_| String::from("Error convering to texture"))?;
@@ -222,7 +484,21 @@ fn render(
         height: y,
         ..
     } = text_surface.query();
-    canvas.copy(&text_surface, None, Rect::new(10, 10, x, y))?;
+    canvas.copy(
+        &text_surface,
+        Rect::new(
+            0,
+            0,
+            x.min(state.window_width - 20),
+            y.min(state.window_height - 20),
+        ),
+        Rect::new(
+            10,
+            10,
+            x.min(state.window_width - 20),
+            y.min(state.window_height - 20),
+        ),
+    )?;
 
     // canvas.string(10, 10, Color::RGB(255, 255, 255))?;
 
@@ -233,6 +509,7 @@ fn render(
 fn main() -> Result<(), String> {
     let mut state = State::default();
     recalculate_viewing_pyramid(&mut state);
+    travel(&mut state, Some(0), None);
     println!("{:?}", state.viewing_pyramid);
     let sdl_context = sdl2::init()?;
     let video_subsystem = sdl_context.video()?;
@@ -251,98 +528,25 @@ fn main() -> Result<(), String> {
     let texture_creator = canvas.texture_creator();
 
     let font_context = sdl2::ttf::init().map_err(|_| String::from("Font library init error"))?;
-    let font = font_context.load_font(Path::new("font/juliamono/JuliaMono-Regular.ttf"), 24)?;
+    let font = font_context.load_font(Path::new("font/juliamono/JuliaMono-Regular.ttf"), 18)?;
 
     let mut event_pump = sdl_context.event_pump()?;
 
     // main loop
     'running: loop {
         // handle events
-        for event in event_pump.poll_iter() {
-            match event {
-                Event::Quit { .. } => {
-                    break 'running;
-                }
-                Event::MouseMotion { x, y, .. } => {
-                    state.cursor_pos.x = x;
-                    state.cursor_pos.y = y;
-                }
-                Event::KeyDown {
-                    keycode: Some(key),
-                    repeat: false,
-                    ..
-                } => {
-                    match key {
-                        Keycode::F11 => {
-                            canvas
-                                .window_mut()
-                                .set_fullscreen(sdl2::video::FullscreenType::Desktop)?;
-                            state.window_width = canvas.window().display_mode()?.w as u32;
-                            state.window_height = canvas.window().display_mode()?.h as u32;
-                            recalculate_viewing_pyramid(&mut state);
-                        }
-                        _ => {
-                            state.current_keys.push(key);
-                        }
-                    };
-                }
-                Event::KeyUp {
-                    keycode: Some(key), ..
-                } => {
-                    state.current_keys.retain(|x| x != &key);
-                }
-                _ => {}
+        match update(&mut canvas, &mut state, &mut event_pump) {
+            Err(e) => {
+                println!("{:?}", e);
+                break 'running;
             }
+            _ => {}
         }
-
-        let inverse_rot_quat = state.rot_quat.inv();
-        let current_x =
-            inverse_rot_quat * Quaternion::new(1., 0., 0., 0.) * inverse_rot_quat.conj();
-        let current_y =
-            inverse_rot_quat * Quaternion::new(0., 1., 0., 0.) * inverse_rot_quat.conj();
-        let current_z =
-            inverse_rot_quat * Quaternion::new(0., 0., 1., 0.) * inverse_rot_quat.conj();
-        for key in state.current_keys.clone().iter() {
-            match key {
-                &Keycode::Up => {
-                    state.rot_quat =
-                        state.rot_quat * current_x.encode_rotation(20. / state.perspective);
-                }
-                &Keycode::Down => {
-                    state.rot_quat =
-                        state.rot_quat * current_x.encode_rotation(-20. / state.perspective);
-                }
-                &Keycode::Left => {
-                    state.rot_quat =
-                        state.rot_quat * current_y.encode_rotation(20. / state.perspective);
-                }
-                &Keycode::Right => {
-                    state.rot_quat =
-                        state.rot_quat * current_y.encode_rotation(-20. / state.perspective);
-                }
-                &Keycode::PageUp => {
-                    state.rot_quat =
-                        state.rot_quat * current_z.encode_rotation(25. / state.perspective);
-                }
-                &Keycode::PageDown => {
-                    state.rot_quat =
-                        state.rot_quat * current_z.encode_rotation(-25. / state.perspective);
-                }
-                &Keycode::Comma => {
-                    state.perspective = (state.perspective * 0.9765625).max(10.);
-                    recalculate_viewing_pyramid(&mut state);
-                }
-                &Keycode::Period => {
-                    state.perspective *= 1.024;
-                    recalculate_viewing_pyramid(&mut state);
-                }
-                _ => {}
-            }
-        }
-
         // draw
-        render(&mut canvas, &state, &font, &texture_creator)?;
-
+        render(&mut canvas, &mut state, &font, &texture_creator)?;
+        // reset selected stars
+        state.selected_stars.clear();
+        state.selected_stars_names.clear();
         // state.current_keys.clear();
         ::std::thread::sleep(Duration::new(0, 1_000_000_000u32 / 60));
     }

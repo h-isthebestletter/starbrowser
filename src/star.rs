@@ -3,18 +3,35 @@ use sdl2::pixels::Color;
 
 #[derive(Debug, Clone)]
 pub struct Star {
+    pub id: u32,
     pub quat: Quaternion,
+    pub transformed_quat: Quaternion,
     pub mag: f32,
     pub absmag: f32,
     pub color: Color,
-    pub name: Option<String>,
+    pub name: String,
+    pub bayer: Option<String>,
+    pub con: Option<String>, // con is null for the Sun
+    // cache values used for rendering
+    pub x: Option<i16>,
+    pub y: Option<i16>,
+    pub radius: Option<i16>,
 }
 
 impl Star {
     pub fn radius_from_mag(&self) -> f32 {
-        (50.0 * 2.512f32.powf(-0.3 * self.mag - 1.5)).max(1.0f32)
+        (50.0 * 2.512f32.powf(-0.3 * self.mag - 1.5))
+            .max(1.0f32)
+            .min(70.0f32)
     }
 }
+
+impl std::fmt::Display for Star {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (Mag: {})", self.name, self.mag)
+    }
+}
+
 pub fn bv_to_rgb(ci: f64) -> Color {
     let mut bv = ci;
     let mut t: f64;
