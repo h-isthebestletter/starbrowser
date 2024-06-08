@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use rusqlite::Error;
 
+use rayon::prelude::*;
+
 mod quaternion;
 use quaternion::*;
 
@@ -116,14 +118,14 @@ fn travel(state: &mut State, index: Option<usize>, pos: Option<Quaternion>) {
     }
 
     // update star magnitude
-    for star in state.stars.iter_mut() {
+    state.stars.par_iter_mut().for_each(|star| {
         let transformed_quat = star.quat - state.location.get_location();
         let distance = (transformed_quat.x * transformed_quat.x
             + transformed_quat.y * transformed_quat.y
             + transformed_quat.z * transformed_quat.z)
             .sqrt();
         star.mag = -5. + 5. * (distance.log10() as f32) + star.absmag;
-    }
+    });
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -187,6 +189,7 @@ struct State {
     current_keys: Vec<Keycode>,
     cursor_pos: CursorPos,
     show_lines: bool,
+    fps: u32,
 }
 
 impl Default for State {
@@ -212,6 +215,7 @@ impl Default for State {
             current_keys: vec![],
             cursor_pos: CursorPos { x: 0, y: 0 },
             show_lines: true,
+            fps: 60,
         };
         recalculate_viewing_pyramid(&mut before_pyramid);
         before_pyramid // after recalculate_viewing_pyramid the view pyramid is set
@@ -272,7 +276,7 @@ fn update(
     }
 
     // calculate star drawing data
-    for star in state.stars.iter_mut() {
+    state.stars.par_iter_mut().for_each(|star| {
         star.x = None;
         star.y = None;
         star.radius = None;
@@ -287,7 +291,7 @@ fn update(
             star.transformed_quat = transformed;
             if let Location::Star(x) = state.location.clone() {
                 if star.id == x.id as u32 {
-                    continue;
+                    return;
                 }
             }
 
@@ -297,9 +301,13 @@ fn update(
             star.x = Some(star_2d_x);
             star.y = Some(star_2d_y);
             star.radius = Some(star_2d_radius);
+        }
+    });
 
-            if (state.cursor_pos.x as i16 - star_2d_x).abs() < star_2d_radius
-                && (state.cursor_pos.y as i16 - star_2d_y).abs() < star_2d_radius
+    for star in state.stars.iter() {
+        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
+            if (state.cursor_pos.x as i16 - x).abs() < r
+                && (state.cursor_pos.y as i16 - y).abs() < r
             {
                 state.selected_stars.push(star.clone());
                 state.selected_stars_names.push(star.name.clone());
@@ -432,6 +440,48 @@ fn update(
     Ok(())
 }
 
+fn render_text(
+    font: &Font,
+    canvas: &mut Canvas<Window>,
+    texture_creator: &TextureCreator<WindowContext>,
+    state: &State,
+    text: String,
+    dest_x: i32,
+    dest_y: i32,
+    padding: u32,
+) -> Result<(), String> {
+    let text_surface = font
+        .render(&text)
+        .blended(WHITE)
+        .map_err(|_| String::from("Failed to draw font"))?
+        .as_texture(texture_creator)
+        .map_err(|_| String::from("Error convering to texture"))?;
+
+    let TextureQuery {
+        width: x,
+        height: y,
+        ..
+    } = text_surface.query();
+    canvas.copy(
+        &text_surface,
+        // src
+        Rect::new(
+            0,
+            0,
+            x.min(state.window_width - padding * 2),
+            y.min(state.window_height - padding * 2),
+        ),
+        // dest
+        Rect::new(
+            dest_x + padding as i32,
+            dest_y + padding as i32,
+            x.min(state.window_width - padding),
+            y.min(state.window_height - padding),
+        ),
+    )?;
+    Ok(())
+}
+
 fn render(
     canvas: &mut Canvas<Window>,
     state: &State,
@@ -440,19 +490,55 @@ fn render(
 ) -> Result<(), String> {
     canvas.set_draw_color(Color::RGB(0, 0, 0));
     canvas.clear();
+    // canvas.set_draw_color(WHITE);
 
-    // test: draw only 1000 stars
+    let mut canvas_texture = texture_creator
+        .create_texture_target(
+            texture_creator.default_pixel_format(),
+            state.window_width,
+            state.window_height,
+        )
+        .unwrap();
 
-    // let mut i = 0;
-    for star in state.stars.iter() {
-        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
-            canvas.filled_circle(x, y, r, star.color)?;
-            // i += 1;
-            // if i > 1000 {
-            //     break;
-            // }
-        }
-    }
+    // println!("{} {}", state.window_width, state.window_height);
+
+    // make a little square texture and make it white
+    let mut rect_texture = texture_creator
+        .create_texture_target(texture_creator.default_pixel_format(), 2, 2)
+        .unwrap();
+    // rect_texture.set_blend_mode(sdl2::render::BlendMode::None);
+    canvas
+        .with_texture_canvas(&mut rect_texture, |texture| {
+            texture.set_draw_color(WHITE);
+            texture.clear();
+        })
+        .unwrap();
+
+    canvas
+        .with_texture_canvas(&mut canvas_texture, |texture| {
+            texture.set_draw_color(Color::RGB(0, 0, 0));
+            texture.clear();
+            // canvas.set_draw_color(WHITE);
+            for star in state.stars.iter() {
+                if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
+                    if r == 1 {
+                        rect_texture.set_color_mod(star.color.r, star.color.g, star.color.b);
+                        texture
+                            .copy(
+                                &rect_texture,
+                                None,
+                                Rect::new((x - 1).into(), (y - 1).into(), 2, 2),
+                            )
+                            .unwrap();
+                    } else {
+                        texture.filled_circle(x, y, r, star.color).unwrap();
+                    }
+                }
+            }
+        })
+        .map_err(|_| String::from("Failed to draw stars"))?;
+
+    canvas.copy(&canvas_texture, None, None)?;
 
     if state.show_lines {
         for line in state.lines.iter() {
@@ -469,37 +555,30 @@ fn render(
         location_name = String::from("somewhere in space");
     }
 
-    let text_surface = font
-        .render(&format!(
+    render_text(
+        &font,
+        canvas,
+        &texture_creator,
+        &state,
+        format!(
             "At: {}, hovering over {:?}",
             location_name, state.selected_stars_names
-        ))
-        .blended(Color::RGB(255, 255, 255))
-        .map_err(|_| String::from("Failed to draw font"))?
-        .as_texture(texture_creator)
-        .map_err(|_| String::from("Error convering to texture"))?;
-
-    let TextureQuery {
-        width: x,
-        height: y,
-        ..
-    } = text_surface.query();
-    canvas.copy(
-        &text_surface,
-        Rect::new(
-            0,
-            0,
-            x.min(state.window_width - 20),
-            y.min(state.window_height - 20),
         ),
-        Rect::new(
-            10,
-            10,
-            x.min(state.window_width - 20),
-            y.min(state.window_height - 20),
-        ),
+        0,
+        0,
+        10,
     )?;
 
+    render_text(
+        &font,
+        canvas,
+        &texture_creator,
+        &state,
+        format!("FPS: {}", state.fps),
+        0,
+        state.window_height as i32 - 30,
+        10,
+    )?;
     // canvas.string(10, 10, Color::RGB(255, 255, 255))?;
 
     canvas.present();
@@ -507,6 +586,8 @@ fn render(
 }
 
 fn main() -> Result<(), String> {
+    let mut fps_manager = sdl2::gfx::framerate::FPSManager::new();
+    fps_manager.set_framerate(60)?;
     let mut state = State::default();
     recalculate_viewing_pyramid(&mut state);
     travel(&mut state, Some(0), None);
@@ -548,7 +629,7 @@ fn main() -> Result<(), String> {
         state.selected_stars.clear();
         state.selected_stars_names.clear();
         // state.current_keys.clear();
-        ::std::thread::sleep(Duration::new(0, 1_000_000_000u32 / 60));
+        state.fps = (1000.0 / fps_manager.delay() as f32) as u32;
     }
 
     Ok(())
