@@ -1,3 +1,4 @@
+use color::cons_shorthand_to_color;
 use sdl2::event::Event;
 use sdl2::gfx::primitives::DrawRenderer;
 use sdl2::keyboard::Keycode;
@@ -30,7 +31,7 @@ use line::*;
 
 mod tests;
 
-const WHITE: Color = Color::RGB(255, 255, 255);
+mod color;
 
 fn transform_quat(
     quat: Quaternion,
@@ -176,19 +177,27 @@ impl Location {
 }
 
 struct State {
+    // window size
     window_width: u32,
     window_height: u32,
+    // data
     stars: Vec<Star>,
     lines: Vec<Line>,
+    // user defined
     location: Location,
     selected_stars: Vec<Star>,
     selected_stars_names: Vec<String>,
+    // user controlled
     rot_quat: Quaternion,
     perspective: f64,
     viewing_pyramid: ViewingPyramid,
+    // user input
     current_keys: Vec<Keycode>,
     cursor_pos: CursorPos,
+    // operation modes
     show_lines: bool,
+    show_boundaries: bool,
+    // other
     fps: u32,
 }
 
@@ -215,6 +224,7 @@ impl Default for State {
             current_keys: vec![],
             cursor_pos: CursorPos { x: 0, y: 0 },
             show_lines: true,
+            show_boundaries: false,
             fps: 60,
         };
         recalculate_viewing_pyramid(&mut before_pyramid);
@@ -331,6 +341,7 @@ fn update(
                 ..
             } => {
                 match key {
+                    // one-off key events
                     Keycode::F11 => {
                         canvas
                             .window_mut()
@@ -344,6 +355,9 @@ fn update(
                     }
                     Keycode::Slash => {
                         state.show_lines = !state.show_lines;
+                    }
+                    Keycode::C => {
+                        state.show_boundaries = !state.show_boundaries;
                     }
                     _ => {
                         state.current_keys.push(key);
@@ -371,6 +385,7 @@ fn update(
     let current_z = inverse_rot_quat * Quaternion::new(0., 0., 1., 0.) * inverse_rot_quat.conj();
     for key in state.current_keys.clone().iter() {
         match key {
+            // repeating key events
             &Keycode::W => {
                 state.rot_quat =
                     state.rot_quat * current_x.encode_rotation(20. / state.perspective);
@@ -452,7 +467,7 @@ fn render_text(
 ) -> Result<(), String> {
     let text_surface = font
         .render(&text)
-        .blended(WHITE)
+        .blended(Color::WHITE)
         .map_err(|_| String::from("Failed to draw font"))?
         .as_texture(texture_creator)
         .map_err(|_| String::from("Error convering to texture"))?;
@@ -488,7 +503,7 @@ fn render(
     font: &Font,
     texture_creator: &TextureCreator<WindowContext>,
 ) -> Result<(), String> {
-    canvas.set_draw_color(Color::RGB(0, 0, 0));
+    canvas.set_draw_color(Color::BLACK);
     canvas.clear();
     // canvas.set_draw_color(WHITE);
 
@@ -509,20 +524,34 @@ fn render(
     // rect_texture.set_blend_mode(sdl2::render::BlendMode::None);
     canvas
         .with_texture_canvas(&mut rect_texture, |texture| {
-            texture.set_draw_color(WHITE);
+            texture.set_draw_color(Color::WHITE);
             texture.clear();
         })
         .unwrap();
 
     canvas
         .with_texture_canvas(&mut canvas_texture, |texture| {
-            texture.set_draw_color(Color::RGB(0, 0, 0));
+            texture.set_draw_color(Color::BLACK);
             texture.clear();
             // canvas.set_draw_color(WHITE);
             for star in state.stars.iter() {
                 if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
                     if r == 1 {
-                        rect_texture.set_color_mod(star.color.r, star.color.g, star.color.b);
+                        // small stars
+                        if !state.show_boundaries {
+                            rect_texture.set_color_mod(star.color.r, star.color.g, star.color.b);
+                        } else {
+                            if let Some(c) = star.con.clone() {
+                                let cons_color: Color = cons_shorthand_to_color(&c).into();
+                                rect_texture.set_color_mod(
+                                    cons_color.r,
+                                    cons_color.g,
+                                    cons_color.b,
+                                );
+                            } else {
+                                rect_texture.set_color_mod(255, 255, 255);
+                            }
+                        }
                         texture
                             .copy(
                                 &rect_texture,
@@ -531,7 +560,17 @@ fn render(
                             )
                             .unwrap();
                     } else {
-                        texture.filled_circle(x, y, r, star.color).unwrap();
+                        // big stars
+                        if !state.show_boundaries {
+                            texture.filled_circle(x, y, r, star.color).unwrap();
+                        } else {
+                            if let Some(c) = star.con.clone() {
+                                let cons_color: Color = cons_shorthand_to_color(&c).into();
+                                texture.filled_circle(x, y, r, cons_color).unwrap();
+                            } else {
+                                texture.filled_circle(x, y, r, Color::WHITE).unwrap();
+                            }
+                        }
                     }
                 }
             }
@@ -543,7 +582,7 @@ fn render(
     if state.show_lines {
         for line in state.lines.iter() {
             if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (line.x1, line.y1, line.x2, line.y2) {
-                canvas.line(x1, y1, x2, y2, WHITE)?;
+                canvas.line(x1, y1, x2, y2, Color::WHITE)?;
             }
         }
     }
