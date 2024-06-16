@@ -1,17 +1,21 @@
 import sqlite3, requests, os, csv
 from io import StringIO
 
-SQL_DATABASE_NAME = "hygstars.db"
+SQL_DATABASE_NAME = os.path.join("db", "hygstars.db")
 
 def int_or_none(i):
-    if i is None:
+    if i is None or i == "":
         return None
     return int(i)
 
 def float_or_none(i):
-    if i is None:
+    if i is None or i == "":
         return None
     return float(i)
+
+def str_or_none(s):
+    if s == "": return None
+    return s
 
 def parse_csv(csv_str):
     ret = []
@@ -20,8 +24,8 @@ def parse_csv(csv_str):
         # print(split_row)
         ret.append([
         	int_or_none(row[0]),   # "id"	             INTEGER PRIMARY KEY NOT NULL,
-        	row[1],                # "hip"	         TEXT,
-        	row[2],                # "hd"	             TEXT,
+        	int_or_none(row[1]),                # "hip"	         TEXT,
+        	int_or_none(row[2]),                # "hd"	             TEXT,
         	row[3],                # "hr"	             TEXT,
         	row[4],                # "gl"	             TEXT,
         	row[5],                # "bf"	             TEXT,
@@ -47,7 +51,7 @@ def parse_csv(csv_str):
         	float_or_none(row[25]),# "pmrarad"	     REAL,
         	float_or_none(row[26]),# "pmdecrad"	     REAL,
         	row[27],               # "bayer"	         TEXT,
-        	row[28],               # "flam"	         TEXT,
+        	int_or_none(row[28]),               # "flam"	         TEXT,
         	row[29],               # "con"	         TEXT,
         	int_or_none(row[30]),  # "comp"	         INTEGER,
         	int_or_none(row[31]),  # "comp_primary"    INTEGER,
@@ -62,20 +66,22 @@ def parse_csv(csv_str):
 
 def parse_csv_lean(csv_str):
     ret = []
-    for row in csv_str.split("\n")[1:-1]:
-        split_row = [i.strip() if i != "" and i != '""' else None for i in row.split(",")]
-        # print(split_row)
+    reader = csv.reader(StringIO(csv_str), delimiter=",", quotechar='"')
+    next(reader)
+    for row in reader:
         ret.append([
-        	int_or_none(split_row[0]),   # "id"	             INTEGER PRIMARY KEY NOT NULL,
-        	split_row[1],                # "hip"	         TEXT,
-        	split_row[6],                # "proper"	         TEXT,
-        	float_or_none(split_row[14]),# "absmag"	         REAL,
-        	float_or_none(split_row[16]),# "ci"	             REAL,
-        	float_or_none(split_row[17]),# "x"	             REAL,
-        	float_or_none(split_row[18]),# "y"	             REAL,
-        	float_or_none(split_row[19]),# "z"	             REAL,
-        	split_row[27],               # "bayer"           TEXT,
-        	split_row[29],               # "con"             TEXT,
+        	int_or_none(row[0]),   # "id"	             INTEGER PRIMARY KEY NOT NULL,
+        	int_or_none(row[1]),                # "hip"	         TEXT,
+        	int_or_none(row[2]),                # "hd"	             TEXT,
+        	str_or_none(row[6]),                # "proper"	         TEXT,
+        	float_or_none(row[14]),# "absmag"	         REAL,
+        	float_or_none(row[16]),# "ci"	             REAL,
+        	float_or_none(row[17]),# "x"	             REAL,
+        	float_or_none(row[18]),# "y"	             REAL,
+        	float_or_none(row[19]),# "z"	             REAL,
+        	str_or_none(row[27]),               # "bayer"           TEXT,
+        	int_or_none(row[28]),               # "flam"	         TEXT,
+        	str_or_none(row[29]),               # "con"             TEXT,
         ])
     return ret
 
@@ -85,15 +91,15 @@ def parse_lines(lines):
     for line in lines.split("\n"):
         for hip in line.split(" ")[2:]:
             if hip.strip() != "":
-                # do shit idk
-                ret.append([i, hip])
+                ret.append([i, int_or_none(hip)])
                 i += 1
 
     return ret
     
 def main():
     if os.path.exists(SQL_DATABASE_NAME):
-        yesno = input(f"Script detected an already-existing database `{SQL_DATABASE_NAME}`, do you want to delete it? Script cannot continue if not deleted. (y/n) ")
+        yesno = input(f"Script detected an already-existing database `{SQL_DATABASE_NAME}`, \
+do you want to delete it? Script cannot continue if not deleted. (y/n) ")
         if yesno != "y":
             print("Aborted.")
             return
@@ -110,7 +116,8 @@ def main():
         stmt1 = """
             CREATE TABLE "stars" (
                 "id" INTEGER PRIMARY KEY NOT NULL,
-                "hip" TEXT,
+                "hip" INTEGER,
+                "hd" INTEGER,
                 "proper" TEXT,
                 "absmag" REAL,
                 "ci" REAL,
@@ -118,13 +125,14 @@ def main():
                 "y" REAL,
                 "z" REAL,
                 "bayer" TEXT,
+                "flam" INTEGER,
                 "con" TEXT
             )
         """
 
         cur.execute(stmt1)
         for row in parse_csv_lean(hyg):
-            cur.execute("INSERT INTO stars VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+            cur.execute("INSERT INTO stars VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
         conn.commit()
     else:
         stmt1 = """

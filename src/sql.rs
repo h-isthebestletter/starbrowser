@@ -4,13 +4,30 @@ use crate::star::*;
 use rusqlite::{Connection, Error, Result};
 use std::path::Path;
 
+fn format_name(
+    proper: Option<String>,
+    hd: Option<u32>,
+    bayer: Option<String>,
+    flamsteed: Option<u16>,
+    con: Option<String>,
+) -> String {
+    match (proper, hd, bayer, flamsteed, con) {
+        (Some(p), _, _, _, _) => format!("{}", p),
+        (None, _, Some(b), Some(f), Some(c)) => format!("{}{} {}", f, b, c),
+        (None, _, Some(b), None, Some(c)) => format!("{} {}", b, c),
+        (None, _, None, Some(f), Some(c)) => format!("{} {}", f, c),
+        (None, Some(h), None, None, _) => format!("HD {}", h),
+        _ => String::from("No name"),
+    }
+}
+
 pub fn query_stars<'a>() -> Result<Vec<Star>, Error> {
     let path = Path::new("db/hygstars.db");
     let conn = Connection::open(path)?;
 
     let mut stmt = conn.prepare(
         r#"
-            SELECT id, x, y, z, absmag, ci, proper, bayer, con FROM stars
+            SELECT id, hd, x, y, z, absmag, ci, proper, bayer, flam, con FROM stars
             WHERE x IS NOT NULL
             AND y IS NOT NULL
             AND z IS NOT NULL
@@ -27,27 +44,31 @@ pub fn query_stars<'a>() -> Result<Vec<Star>, Error> {
     let mut id = 0;
 
     while let Ok(Some(star)) = stars.next() {
+        let hd: Result<Option<u32>, Error> = star.get("hd");
         let x: Result<f64, Error> = star.get("x");
         let y: Result<f64, Error> = star.get("y");
         let z: Result<f64, Error> = star.get("z");
         let absmag = star.get("absmag");
         let ci = star.get("ci");
-        let proper: Result<Option<String>, rusqlite::Error> = star.get("proper");
-        let bayer: Result<Option<String>, rusqlite::Error> = star.get("bayer");
-        let con: Result<Option<String>, rusqlite::Error> = star.get("con");
-        if let (Ok(x), Ok(y), Ok(z), Ok(absmag), Ok(ci), Ok(proper), Ok(bayer), Ok(con)) =
-            (x, y, z, absmag, ci, proper, bayer, con)
+        let proper: Result<Option<String>, Error> = star.get("proper");
+        let bayer: Result<Option<String>, Error> = star.get("bayer");
+        let flam: Result<Option<u16>, Error> = star.get("flam");
+        let con: Result<Option<String>, Error> = star.get("con");
+        if let (
+            Ok(x),
+            Ok(y),
+            Ok(z),
+            Ok(absmag),
+            Ok(ci),
+            Ok(proper),
+            Ok(hd),
+            Ok(bayer),
+            Ok(flam),
+            Ok(con),
+        ) = (x, y, z, absmag, ci, proper, hd, bayer, flam, con)
         {
             let quat = Quaternion { x, y, z, w: 0. };
-            let name: String = {
-                if let Some(x) = proper.clone() {
-                    x
-                } else if let (Some(b), Some(c)) = (bayer.clone(), con.clone()) {
-                    format!("{} {}", b, c)
-                } else {
-                    String::from("No Name") // TODO: change this to show some HIP/HD number
-                }
-            };
+            let name = format_name(proper, hd, bayer, flam, con.clone());
             let ref_star = Star {
                 id,
                 quat,
@@ -56,7 +77,6 @@ pub fn query_stars<'a>() -> Result<Vec<Star>, Error> {
                 absmag,
                 color: bv_to_rgb(ci),
                 name,
-                bayer,
                 con,
                 // render data cache
                 x: Some(0),

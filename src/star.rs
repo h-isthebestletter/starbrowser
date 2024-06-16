@@ -10,7 +10,6 @@ pub struct Star {
     pub absmag: f32,
     pub color: Color,
     pub name: String,
-    pub bayer: Option<String>,
     pub con: Option<String>, // con is null for the Sun
     // cache values used for rendering
     pub x: Option<i16>,

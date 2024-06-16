@@ -1,19 +1,16 @@
 use color::cons_shorthand_to_color;
-use sdl2::event::Event;
+use sdl2::event::{Event, WindowEvent};
 use sdl2::gfx::primitives::DrawRenderer;
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::Color;
 use sdl2::rect::Rect;
-use sdl2::render::{Canvas, TextureCreator, TextureQuery};
+use sdl2::render::{Canvas, Texture, TextureCreator, TextureQuery};
 use sdl2::ttf::Font;
 use sdl2::video::{Window, WindowContext};
 use sdl2::EventPump;
 
 use std::path::Path;
-use std::time::Duration;
-
-use rusqlite::Error;
 
 use rayon::prelude::*;
 
@@ -199,6 +196,7 @@ struct State {
     show_boundaries: bool,
     // other
     fps: u32,
+    fullscreen: bool,
 }
 
 impl Default for State {
@@ -226,111 +224,38 @@ impl Default for State {
             show_lines: true,
             show_boundaries: false,
             fps: 60,
+            fullscreen: false,
         };
         recalculate_viewing_pyramid(&mut before_pyramid);
         before_pyramid // after recalculate_viewing_pyramid the view pyramid is set
     }
 }
 
-fn update(
+fn handle_window_resize(state: &mut State, canvas: &mut Canvas<Window>) {
+    let size = canvas.window().drawable_size();
+    state.window_width = size.0;
+    state.window_height = size.1;
+    recalculate_viewing_pyramid(state);
+}
+
+fn handle_events(
     canvas: &mut Canvas<Window>,
     state: &mut State,
     event_pump: &mut EventPump,
 ) -> Result<(), String> {
-    // Err(_) means the program should end, Ok(()) means it should continue
-    // handle event
-    // calculate drawing data
-    let half_ww = state.window_width / 2;
-    let half_wh = state.window_height / 2;
-    let location = state.location.get_location();
-
-    // calculate line drawing data
-    'outer: for line in state.lines.iter_mut() {
-        let mut trimmed_line = line.clone() - location;
-        if trimmed_line.quat1.is_close_to_zero() {
-            trimmed_line.quat1 =
-                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
-        }
-        if trimmed_line.quat2.is_close_to_zero() {
-            trimmed_line.quat2 =
-                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
-        }
-
-        for normal in [
-            state.viewing_pyramid.left,
-            state.viewing_pyramid.right,
-            state.viewing_pyramid.top,
-            state.viewing_pyramid.bottom,
-        ] {
-            if let Some(x) = trimmed_line.line_trim(normal.rotate_no_angle(state.rot_quat.conj())) {
-                trimmed_line = x;
-            } else {
-                (line.x1, line.y1, line.x2, line.y2) = (None, None, None, None);
-                continue 'outer; // trimming returned None, the line is invisible so it is not drawn
-            }
-        }
-
-        let transformed_line = transform_line(
-            trimmed_line,
-            state.rot_quat,
-            state.perspective,
-            Quaternion::new(0., 0., 0., 0.),
-        );
-
-        line.transformed_quat1 = transformed_line.0;
-        line.transformed_quat2 = transformed_line.1;
-        line.x1 = Some(transformed_line.0.x as i16 + half_ww as i16);
-        line.y1 = Some(-transformed_line.0.y as i16 + half_wh as i16);
-        line.x2 = Some(transformed_line.1.x as i16 + half_ww as i16);
-        line.y2 = Some(-transformed_line.1.y as i16 + half_wh as i16);
-    }
-
-    // calculate star drawing data
-    state.stars.par_iter_mut().for_each(|star| {
-        star.x = None;
-        star.y = None;
-        star.radius = None;
-        if state
-            .viewing_pyramid
-            .rotate(state.rot_quat.conj())
-            .quat_in_pyramid(star.quat - location)
-        {
-            let transformed =
-                transform_quat(star.quat, state.rot_quat, state.perspective, location);
-
-            star.transformed_quat = transformed;
-            if let Location::Star(x) = state.location.clone() {
-                if star.id == x.id as u32 {
-                    return;
-                }
-            }
-
-            let star_2d_x = transformed.x as i16 + half_ww as i16;
-            let star_2d_y = -transformed.y as i16 + half_wh as i16;
-            let star_2d_radius = star.radius_from_mag() as i16;
-            star.x = Some(star_2d_x);
-            star.y = Some(star_2d_y);
-            star.radius = Some(star_2d_radius);
-        }
-    });
-
-    for star in state.stars.iter() {
-        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
-            if (state.cursor_pos.x as i16 - x).abs() < r
-                && (state.cursor_pos.y as i16 - y).abs() < r
-            {
-                state.selected_stars.push(star.clone());
-                state.selected_stars_names.push(star.name.clone());
-            }
-        }
-    }
-
     // handle events
     for event in event_pump.poll_iter() {
         match event {
             Event::Quit { .. } => {
                 return Err(String::from("User exit program"));
             }
+            Event::Window { win_event: e, .. } => match e {
+                WindowEvent::Maximized => {
+                    canvas.window_mut().maximize();
+                    handle_window_resize(state, canvas);
+                }
+                _ => {}
+            },
             Event::MouseMotion { x, y, .. } => {
                 state.cursor_pos.x = x;
                 state.cursor_pos.y = y;
@@ -343,12 +268,13 @@ fn update(
                 match key {
                     // one-off key events
                     Keycode::F11 => {
-                        canvas
-                            .window_mut()
-                            .set_fullscreen(sdl2::video::FullscreenType::Desktop)?;
-                        state.window_width = canvas.window().display_mode()?.w as u32;
-                        state.window_height = canvas.window().display_mode()?.h as u32;
-                        recalculate_viewing_pyramid(state);
+                        canvas.window_mut().set_fullscreen(if state.fullscreen {
+                            sdl2::video::FullscreenType::Off
+                        } else {
+                            sdl2::video::FullscreenType::True
+                        })?;
+                        state.fullscreen = !state.fullscreen;
+                        handle_window_resize(state, canvas);
                     }
                     Keycode::Home => {
                         travel(state, Some(0), None);
@@ -451,6 +377,103 @@ fn update(
             _ => {}
         }
     }
+    Ok(())
+}
+
+fn update(
+    canvas: &mut Canvas<Window>,
+    state: &mut State,
+    event_pump: &mut EventPump,
+) -> Result<(), String> {
+    // Err(_) means the program should end, Ok(()) means it should continue
+    // handle event
+    handle_events(canvas, state, event_pump)?;
+
+    // calculate drawing data
+    let half_ww = state.window_width / 2;
+    let half_wh = state.window_height / 2;
+    let location = state.location.get_location();
+
+    // calculate line drawing data
+    'outer: for line in state.lines.iter_mut() {
+        let mut trimmed_line = line.clone() - location;
+        if trimmed_line.quat1.is_close_to_zero() {
+            trimmed_line.quat1 =
+                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
+        }
+        if trimmed_line.quat2.is_close_to_zero() {
+            trimmed_line.quat2 =
+                Quaternion::new(0., 0., -1., 0.).rotate_no_angle(state.rot_quat.conj());
+        }
+
+        for normal in [
+            state.viewing_pyramid.left,
+            state.viewing_pyramid.right,
+            state.viewing_pyramid.top,
+            state.viewing_pyramid.bottom,
+        ] {
+            if let Some(x) = trimmed_line.line_trim(normal.rotate_no_angle(state.rot_quat.conj())) {
+                trimmed_line = x;
+            } else {
+                (line.x1, line.y1, line.x2, line.y2) = (None, None, None, None);
+                continue 'outer; // trimming returned None, the line is invisible so it is not drawn
+            }
+        }
+
+        let transformed_line = transform_line(
+            trimmed_line,
+            state.rot_quat,
+            state.perspective,
+            Quaternion::new(0., 0., 0., 0.),
+        );
+
+        line.transformed_quat1 = transformed_line.0;
+        line.transformed_quat2 = transformed_line.1;
+        line.x1 = Some(transformed_line.0.x as i16 + half_ww as i16);
+        line.y1 = Some(-transformed_line.0.y as i16 + half_wh as i16);
+        line.x2 = Some(transformed_line.1.x as i16 + half_ww as i16);
+        line.y2 = Some(-transformed_line.1.y as i16 + half_wh as i16);
+    }
+
+    // calculate star drawing data
+    state.stars.par_iter_mut().for_each(|star| {
+        star.x = None;
+        star.y = None;
+        star.radius = None;
+        if state
+            .viewing_pyramid
+            .rotate(state.rot_quat.conj())
+            .quat_in_pyramid(star.quat - location)
+        {
+            let transformed =
+                transform_quat(star.quat, state.rot_quat, state.perspective, location);
+
+            star.transformed_quat = transformed;
+            if let Location::Star(x) = state.location.clone() {
+                if star.id == x.id as u32 {
+                    return;
+                }
+            }
+
+            let star_2d_x = transformed.x as i16 + half_ww as i16;
+            let star_2d_y = -transformed.y as i16 + half_wh as i16;
+            let star_2d_radius = star.radius_from_mag() as i16;
+            star.x = Some(star_2d_x);
+            star.y = Some(star_2d_y);
+            star.radius = Some(star_2d_radius);
+        }
+    });
+
+    for star in state.stars.iter() {
+        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
+            if (state.cursor_pos.x as i16 - x).abs() < r
+                && (state.cursor_pos.y as i16 - y).abs() < r
+            {
+                state.selected_stars.push(star.clone());
+                state.selected_stars_names.push(star.name.clone());
+            }
+        }
+    }
 
     Ok(())
 }
@@ -463,7 +486,7 @@ fn render_text(
     text: String,
     dest_x: i32,
     dest_y: i32,
-    padding: u32,
+    padding: u32, // rim around the window that is undrawable
 ) -> Result<(), String> {
     let text_surface = font
         .render(&text)
@@ -488,10 +511,18 @@ fn render_text(
         ),
         // dest
         Rect::new(
-            dest_x + padding as i32,
-            dest_y + padding as i32,
-            x.min(state.window_width - padding),
-            y.min(state.window_height - padding),
+            if dest_x >= 0 {
+                dest_x + padding as i32
+            } else {
+                state.window_width as i32 + dest_x - x as i32 - padding as i32
+            },
+            if dest_y >= 0 {
+                dest_y + padding as i32
+            } else {
+                state.window_height as i32 + dest_y - y as i32 - padding as i32
+            },
+            x.min(state.window_width - padding * 2),
+            y.min(state.window_height - padding * 2),
         ),
     )?;
     Ok(())
@@ -502,82 +533,45 @@ fn render(
     state: &State,
     font: &Font,
     texture_creator: &TextureCreator<WindowContext>,
+    rect_texture: &mut Texture,
 ) -> Result<(), String> {
     canvas.set_draw_color(Color::BLACK);
     canvas.clear();
-    // canvas.set_draw_color(WHITE);
 
-    let mut canvas_texture = texture_creator
-        .create_texture_target(
-            texture_creator.default_pixel_format(),
-            state.window_width,
-            state.window_height,
-        )
-        .unwrap();
-
-    // println!("{} {}", state.window_width, state.window_height);
-
-    // make a little square texture and make it white
-    let mut rect_texture = texture_creator
-        .create_texture_target(texture_creator.default_pixel_format(), 2, 2)
-        .unwrap();
-    // rect_texture.set_blend_mode(sdl2::render::BlendMode::None);
-    canvas
-        .with_texture_canvas(&mut rect_texture, |texture| {
-            texture.set_draw_color(Color::WHITE);
-            texture.clear();
-        })
-        .unwrap();
-
-    canvas
-        .with_texture_canvas(&mut canvas_texture, |texture| {
-            texture.set_draw_color(Color::BLACK);
-            texture.clear();
-            // canvas.set_draw_color(WHITE);
-            for star in state.stars.iter() {
-                if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
-                    if r == 1 {
-                        // small stars
-                        if !state.show_boundaries {
-                            rect_texture.set_color_mod(star.color.r, star.color.g, star.color.b);
-                        } else {
-                            if let Some(c) = star.con.clone() {
-                                let cons_color: Color = cons_shorthand_to_color(&c).into();
-                                rect_texture.set_color_mod(
-                                    cons_color.r,
-                                    cons_color.g,
-                                    cons_color.b,
-                                );
-                            } else {
-                                rect_texture.set_color_mod(255, 255, 255);
-                            }
-                        }
-                        texture
-                            .copy(
-                                &rect_texture,
-                                None,
-                                Rect::new((x - 1).into(), (y - 1).into(), 2, 2),
-                            )
-                            .unwrap();
+    for star in state.stars.iter() {
+        if let (Some(x), Some(y), Some(r)) = (star.x, star.y, star.radius) {
+            if r == 1 {
+                // small stars
+                if !state.show_boundaries {
+                    rect_texture.set_color_mod(star.color.r, star.color.g, star.color.b);
+                } else {
+                    if let Some(c) = star.con.clone() {
+                        let cons_color: Color = cons_shorthand_to_color(&c).into();
+                        rect_texture.set_color_mod(cons_color.r, cons_color.g, cons_color.b);
                     } else {
-                        // big stars
-                        if !state.show_boundaries {
-                            texture.filled_circle(x, y, r, star.color).unwrap();
-                        } else {
-                            if let Some(c) = star.con.clone() {
-                                let cons_color: Color = cons_shorthand_to_color(&c).into();
-                                texture.filled_circle(x, y, r, cons_color).unwrap();
-                            } else {
-                                texture.filled_circle(x, y, r, Color::WHITE).unwrap();
-                            }
-                        }
+                        rect_texture.set_color_mod(255, 255, 255);
+                    }
+                }
+                canvas.copy(
+                    &rect_texture,
+                    None,
+                    Rect::new((x - 1).into(), (y - 1).into(), 2, 2),
+                )?;
+            } else {
+                // big stars
+                if !state.show_boundaries {
+                    canvas.filled_circle(x, y, r, star.color)?;
+                } else {
+                    if let Some(c) = star.con.clone() {
+                        let cons_color: Color = cons_shorthand_to_color(&c).into();
+                        canvas.filled_circle(x, y, r, cons_color)?;
+                    } else {
+                        canvas.filled_circle(x, y, r, Color::WHITE)?;
                     }
                 }
             }
-        })
-        .map_err(|_| String::from("Failed to draw stars"))?;
-
-    canvas.copy(&canvas_texture, None, None)?;
+        }
+    }
 
     if state.show_lines {
         for line in state.lines.iter() {
@@ -615,24 +609,24 @@ fn render(
         &state,
         format!("FPS: {}", state.fps),
         0,
-        state.window_height as i32 - 30,
+        -1,
         10,
     )?;
-    // canvas.string(10, 10, Color::RGB(255, 255, 255))?;
 
     canvas.present();
     Ok(())
 }
 
 fn main() -> Result<(), String> {
-    let mut fps_manager = sdl2::gfx::framerate::FPSManager::new();
-    fps_manager.set_framerate(60)?;
     let mut state = State::default();
     recalculate_viewing_pyramid(&mut state);
     travel(&mut state, Some(0), None);
     println!("{:?}", state.viewing_pyramid);
+
     let sdl_context = sdl2::init()?;
     let video_subsystem = sdl_context.video()?;
+    let mut fps_manager = sdl2::gfx::framerate::FPSManager::new();
+    fps_manager.set_framerate(60)?;
 
     let window = video_subsystem
         .window("test", state.window_width, state.window_height)
@@ -650,6 +644,19 @@ fn main() -> Result<(), String> {
     let font_context = sdl2::ttf::init().map_err(|_| String::from("Font library init error"))?;
     let font = font_context.load_font(Path::new("font/juliamono/JuliaMono-Regular.ttf"), 18)?;
 
+    // small star texture
+    // make a little square texture and make it white
+    let mut rect_texture = texture_creator
+        .create_texture_target(texture_creator.default_pixel_format(), 2, 2)
+        .unwrap();
+    // rect_texture.set_blend_mode(sdl2::render::BlendMode::None);
+    canvas
+        .with_texture_canvas(&mut rect_texture, |texture| {
+            texture.set_draw_color(Color::WHITE);
+            texture.clear();
+        })
+        .unwrap();
+
     let mut event_pump = sdl_context.event_pump()?;
 
     // main loop
@@ -663,7 +670,13 @@ fn main() -> Result<(), String> {
             _ => {}
         }
         // draw
-        render(&mut canvas, &mut state, &font, &texture_creator)?;
+        render(
+            &mut canvas,
+            &mut state,
+            &font,
+            &texture_creator,
+            &mut rect_texture,
+        )?;
         // reset selected stars
         state.selected_stars.clear();
         state.selected_stars_names.clear();
