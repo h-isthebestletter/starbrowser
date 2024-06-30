@@ -629,13 +629,15 @@ fn main() -> Result<(), String> {
     fps_manager.set_framerate(60)?;
 
     let window = video_subsystem
-        .window("test", state.window_width, state.window_height)
+        .window("Star Browser", state.window_width, state.window_height)
         .position_centered()
         .build()
         .expect("could not initialize video subsystem");
 
     let mut canvas = window
         .into_canvas()
+        .present_vsync()
+        .accelerated()
         .build()
         .expect("could not make a canvas");
 
