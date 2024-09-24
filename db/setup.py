@@ -20,6 +20,7 @@ def str_or_none(s):
 def parse_csv(csv_str):
     ret = []
     reader = csv.reader(StringIO(csv_str), delimiter=",", quotechar='"')
+    next(reader)
     for row in reader:
         # print(split_row)
         ret.append([
